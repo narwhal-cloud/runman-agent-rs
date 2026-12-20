@@ -299,6 +299,35 @@ async fn silent_stream_is_not_reported_connected() {
 }
 
 #[tokio::test]
+async fn opened_but_silent_stream_resets_backoff() {
+    // A proxy accepts the stream but the platform behind it is unreachable
+    // (typical while the network recovers). Each retry must wait only the
+    // base delay; growing it would leave the agent offline for minutes after
+    // the platform is reachable again.
+    let timing = Timing {
+        ping_timeout: Duration::from_millis(100),
+        backoff_base: Duration::from_millis(500),
+        backoff_max: Duration::from_secs(30),
+        ..fast()
+    };
+    // Each cycle is ~100 ms watchdog + 500 ms delay, so 3.5 s fit about six
+    // connects. Doubling the delay (1 s, 2 s, ...) would allow only three.
+    let mut h = start_opts(None, timing, true).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(3500);
+    let mut connects = 0;
+    while let Ok(ev) = tokio::time::timeout_at(deadline, h.mock.next(WAIT)).await {
+        if matches!(ev, Event::Connected { .. }) {
+            connects += 1;
+        }
+    }
+    assert!(!h.agent.status().connected);
+    assert!(
+        connects >= 5,
+        "only {connects} connects: backoff kept growing"
+    );
+}
+
+#[tokio::test]
 async fn first_platform_message_marks_connected() {
     let mut h = start(Some(Duration::from_millis(50)), fast()).await;
     h.mock.expect_connected(WAIT).await;

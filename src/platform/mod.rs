@@ -8,8 +8,11 @@
 //!   exactly one `CommandResult` (`CmdGetPortForwards` answers with
 //!   `PortForwardList` instead);
 //! - WireGuard bindings are pulled with `WgSyncRequest` every 20 s;
-//! - reconnect with exponential backoff 5 s .. 5 min, reset after a session
-//!   that actually connected.
+//! - reconnect with exponential backoff 5 s .. 1 min, reset after a session
+//!   whose stream opened (as the Go agent does). "Connected" status still
+//!   waits for the first platform message, but the two are kept apart: a
+//!   proxy that answers while the platform is unreachable must not push the
+//!   retry delay up, or the agent sits out minutes after the network is back.
 
 mod commands;
 mod console;
@@ -60,7 +63,7 @@ impl Default for Timing {
             wg_sync: Duration::from_secs(20),
             wg_sync_timeout: Duration::from_secs(10),
             backoff_base: Duration::from_secs(5),
-            backoff_max: Duration::from_secs(300),
+            backoff_max: Duration::from_secs(60),
             connect_timeout: Duration::from_secs(15),
             open_timeout: Duration::from_secs(30),
         }
@@ -231,8 +234,10 @@ impl Agent {
                 continue;
             }
 
-            let mut connected = false;
-            let result = self.session(&cfg, &shutdown, &mut connected).await;
+            let (mut opened, mut connected) = (false, false);
+            let result = self
+                .session(&cfg, &shutdown, &mut opened, &mut connected)
+                .await;
             if shutdown.is_cancelled() {
                 return;
             }
@@ -240,7 +245,7 @@ impl Agent {
                 Ok(()) => "stream closed by platform".to_owned(),
                 Err(e) => format!("{e:#}"),
             };
-            if connected {
+            if opened {
                 delay = self.timing.backoff_base;
             }
             warn!("platform session ended: {msg}; reconnecting in {delay:?}");
@@ -250,7 +255,7 @@ impl Agent {
                 _ = tokio::time::sleep(delay) => {}
                 _ = self.reconnect.notified() => delay = self.timing.backoff_base,
             }
-            if !connected {
+            if !opened {
                 delay = (delay * 2).min(self.timing.backoff_max);
             }
         }
@@ -260,6 +265,7 @@ impl Agent {
         self: &Arc<Self>,
         cfg: &config::Config,
         shutdown: &CancellationToken,
+        opened: &mut bool,
         connected: &mut bool,
     ) -> Result<()> {
         let (tx, rx) = mpsc::channel::<AgentEnvelope>(256);
@@ -276,6 +282,7 @@ impl Agent {
         };
 
         debug!("stream opened to {}", cfg.platform_url);
+        *opened = true;
         self.link.set(tx.clone());
 
         let conn = shutdown.child_token();
@@ -303,7 +310,7 @@ impl Agent {
                     Ok(Some(env)) => {
                         // Only a message from the platform proves the session
                         // works (a proxy can answer the HTTP/2 request itself),
-                        // so backoff resets and status flips here.
+                        // so status flips here (backoff already reset on open).
                         if !*connected {
                             *connected = true;
                             info!("connected to platform {}", cfg.platform_url);

@@ -13,7 +13,7 @@
 | 保活 | 平台每 15 s 下发 `Ping`；60 s 没收到即判定连接已死，主动重连 |
 | 命令回执 | 除 `Ping`、控制台帧、`WgSyncResponse` 外，每条命令**恰好一条** `CommandResult`；`CmdGetPortForwards` 改用 `PortForwardList` 回复 |
 | WG 绑定 | Agent 每 20 s 发 `WgSyncRequest` 拉取全量期望状态，本地按 `resource_id` 收敛 |
-| 重连 | 指数退避 5 s → 5 min；只有收到过平台消息的会话才重置退避 |
+| 重连 | 指数退避 5 s → 1 min；流打开过即重置退避（与 Go 版一致），"已连接"状态仍要等收到平台消息 |
 | 超时 | 平台对命令只等 **30 s**（`server.go: defaultWaitTimeout`），创建实例必须秒级完成 |
 
 相对 Go 版的改进：
