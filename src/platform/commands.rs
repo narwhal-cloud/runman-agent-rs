@@ -46,7 +46,9 @@ impl CommandRunner {
     }
 
     /// Accept a command from the stream; execution happens in the background.
-    pub async fn submit(self: &Arc<Self>, command_id: String, payload: Option<Down>) {
+    ///
+    /// Never awaits: it runs inside the session's receive loop.
+    pub fn submit(self: &Arc<Self>, command_id: String, payload: Option<Down>) {
         if !command_id.is_empty() {
             let cached = {
                 let mut cache = self.cache.lock().unwrap();
@@ -62,7 +64,17 @@ impl CommandRunner {
             };
             if let Some(reply) = cached {
                 info!("command {command_id} replayed; re-sending cached result");
-                self.link.send(reply).await;
+                // Sent from a task: this runs inside the session's receive
+                // loop, and a full outbound queue (stalled link) would stop it
+                // from reading the stream and noticing the connection is dead.
+                let link = self.link.clone();
+                tokio::spawn(async move {
+                    if !link.send(reply).await {
+                        warn!(
+                            "command {command_id}: no platform connection; result kept for replay"
+                        );
+                    }
+                });
                 return;
             }
         }

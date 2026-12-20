@@ -316,7 +316,7 @@ impl Agent {
                             info!("connected to platform {}", cfg.platform_url);
                             self.set_status(true, String::new());
                         }
-                        self.dispatch(env, &last_ping, &consoles, &wg_waiters).await
+                        self.dispatch(env, &last_ping, &consoles, &wg_waiters)
                     }
                     Ok(None) => break Ok(()),
                     Err(status) => break Err(anyhow!("stream error: {status}")),
@@ -359,7 +359,9 @@ impl Agent {
             .into_inner())
     }
 
-    async fn dispatch(
+    /// Handle one platform message. Synchronous on purpose: it runs inside the
+    /// receive loop, which must keep reading to notice a dead connection.
+    fn dispatch(
         &self,
         env: PlatformEnvelope,
         last_ping: &Mutex<Instant>,
@@ -377,7 +379,7 @@ impl Agent {
                     let _ = waiter.send(resp);
                 }
             }
-            payload => self.commands.submit(env.command_id, payload).await,
+            payload => self.commands.submit(env.command_id, payload),
         }
     }
 
